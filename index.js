@@ -80,6 +80,105 @@ const extractExecutablePath = commandLine => {
 	return '';
 };
 
+const readArgumentsFromProcess = processId => {
+	try {
+		const commandLine = fs.readFileSync(`/proc/${processId}/cmdline`, 'utf8');
+		const commandLineParts = commandLine.split('\0');
+
+		if (commandLineParts.at(-1) === '') {
+			commandLineParts.pop();
+		}
+
+		if (commandLineParts.length > 0) {
+			return commandLineParts.slice(1);
+		}
+	} catch {
+		// Continue to ps output parsing.
+	}
+
+	return undefined;
+};
+
+const splitCommandLine = commandLine => {
+	const commandLineParts = [];
+	let currentPart = '';
+	let quoteCharacter;
+	let isEscaped = false;
+	let hasStartedPart = false;
+
+	for (const character of commandLine) {
+		if (isEscaped) {
+			currentPart += character;
+			isEscaped = false;
+			hasStartedPart = true;
+			continue;
+		}
+
+		if (character === '\\') {
+			isEscaped = true;
+			hasStartedPart = true;
+			continue;
+		}
+
+		if (quoteCharacter) {
+			if (character === quoteCharacter) {
+				quoteCharacter = undefined;
+			} else {
+				currentPart += character;
+			}
+
+			hasStartedPart = true;
+			continue;
+		}
+
+		if (character === '"' || character === '\'') {
+			quoteCharacter = character;
+			hasStartedPart = true;
+			continue;
+		}
+
+		if (/\s/.test(character)) {
+			if (hasStartedPart) {
+				commandLineParts.push(currentPart);
+				currentPart = '';
+				hasStartedPart = false;
+			}
+
+			continue;
+		}
+
+		currentPart += character;
+		hasStartedPart = true;
+	}
+
+	if (isEscaped) {
+		currentPart += '\\';
+	}
+
+	if (hasStartedPart) {
+		commandLineParts.push(currentPart);
+	}
+
+	return commandLineParts;
+};
+
+const extractArgumentsFromCommandLine = commandLine => {
+	const commandLineParts = splitCommandLine(commandLine || '');
+	return commandLineParts.length > 0 ? commandLineParts.slice(1) : [];
+};
+
+const resolveArguments = (operatingSystemPlatform, processId, commandLine) => {
+	if (operatingSystemPlatform === 'linux' && processId) {
+		const processArguments = readArgumentsFromProcess(processId);
+
+		if (processArguments) {
+			return processArguments;
+		}
+	}
+
+	return extractArgumentsFromCommandLine(commandLine);
+};
+
 // Resolve executable path - simple approach
 const resolveExecutablePath = (operatingSystemPlatform, processId, commandLine) => {
 	// On Linux, try /proc/{pid}/exe first for accurate path
@@ -127,6 +226,7 @@ const parseProcessFields = ({processId, parentProcessId, userId, cpuUsage, memor
 
 	// Resolve executable path from command line
 	const resolvedExecutablePath = resolveExecutablePath(process.platform, parsedProcessId, command);
+	const arguments_ = resolveArguments(process.platform, parsedProcessId, command);
 
 	// Derive process name: prefer basename of path, fallback to command name
 	const derivedProcessName = resolvedExecutablePath ? path.basename(resolvedExecutablePath) : (commandName || '');
@@ -141,6 +241,7 @@ const parseProcessFields = ({processId, parentProcessId, userId, cpuUsage, memor
 		path: resolvedExecutablePath,
 		startTime: makeStartTime(startTimeString),
 		cmd: command || '',
+		args: arguments_,
 	};
 };
 
